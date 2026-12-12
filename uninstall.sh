@@ -28,4 +28,6 @@ fi
 
 rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/agent-town"
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/warp-terminal/tab_configs/agent_town_resume.toml"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/agent-town"
+[ -d "$cfg" ] && echo "Left your settings and sexymod pictures in $cfg (delete it yourself if you want them gone)."
 echo "Agent Town is uninstalled."

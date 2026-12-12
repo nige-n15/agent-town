@@ -9,15 +9,16 @@ agent-town --demo       # a street of made-up agents, to see every mood
 agent-town --list       # print what it found and exit
 ```
 
-No dependencies: Linux and Python 3.10+ standard library only.
+No dependencies: Linux and Python 3.10+ standard library only. (The optional picture mode,
+sexymod, needs Pillow: `sudo apt install python3-pil`.)
 
 ## Install (on each computer)
 
 Copy `agent-town-<version>.tar.gz` over, then:
 
 ```
-tar xzf agent-town-0.2.1.tar.gz
-./agent-town-0.2.1/install.sh
+tar xzf agent-town-0.3.0.tar.gz
+./agent-town-0.3.0/install.sh
 ```
 
 That puts the app in `~/.local/share/agent-town`, the `agent-town` command in `~/.local/bin`, and
@@ -39,6 +40,36 @@ To build the package from this folder: `./make-dist.sh` (writes `dist/agent-town
 
 Every session always gets the same kid (derived from its session id).
 
+## Pictures instead of kids (sexymod)
+
+Show each agent as a picture you choose (whoever you like looking at), drawn as a paper
+cut-out standing in the snow. Press `m` in the monitor to flip between pictures and kids at
+any time.
+
+```
+agent-town sexymod add ~/Pictures/one.jpg ~/Pictures/two.png   # copy pictures in
+agent-town sexymod add fave.jpg --as rust-sandbox               # pin one to a project
+agent-town sexymod                                              # folder, pictures, settings
+agent-town sexymod on                                           # start with pictures from now on
+agent-town sexymod off                                          # back to the kids by default
+agent-town sexymod folder ~/Pictures/agents                     # use your own folder instead
+agent-town --sexymod / --kids                                   # either one, just for this run
+```
+
+- Pictures live in `~/.config/agent-town/sexymod/` (or the folder you set). Drop files in
+  there directly if you like: jpg, png, webp, gif or bmp. New ones are picked up within seconds.
+- A picture named after a project folder or session name (`rust-sandbox.jpg`) always goes to
+  that agent. Everyone else gets a picture of their own from the rest (repeats only when
+  there are more agents than pictures).
+- Select an agent and press `i` (or `I`) for its next (or previous) picture; that choice is
+  remembered for the session. `+` and `-` change the picture size (S, M, L, XL).
+- Photos are cropped to fill the frame, keeping the upper middle. A PNG with a transparent
+  background is drawn as a cut-out of just the figure.
+- Moods still show: working agents bob, an agent that needs you flashes red with a beating
+  heart, the selected one gets a gold frame and a heart, ended ones go grey.
+- Pictures are only read locally and never leave the computer. Uninstalling leaves
+  `~/.config/agent-town` alone.
+
 ## Clicking
 
 | Session                          | Left click / Enter                                   | Right click / `r`                 |
@@ -47,7 +78,8 @@ Every session always gets the same kid (derived from its session id).
 | running in the Claude desktop app | opens it in the app (`claude://code/continue?...`)  | —                                 |
 | ended                            | desktop sessions reopen in the app; CLI ones resume in a new Warp tab | `claude --resume <id>` in a new Warp tab |
 
-Keys: arrows / `hjkl` select, `Enter` open, `r` resume, `e` show/hide asleep, `?` help, `q` quit.
+Keys: arrows / `hjkl` select, `Enter` open, `r` resume, `e` show/hide asleep, `m` pictures/kids,
+`i`/`I` next/previous picture, `+`/`-` picture size, `?` help, `q` quit.
 Mouse wheel scrolls when there are more agents than fit.
 
 ## How it finds things
@@ -81,6 +113,7 @@ Mouse wheel scrolls when there are more agents than fit.
 ```
 --hours N            keep ended sessions visible for N hours (default 12)
 --hide-ended         start with asleep agents hidden
+--sexymod / --kids   pictures or kids for this run (default: agent-town sexymod on|off)
 --fps N              animation speed (default 6; lower it if the terminal feels busy)
 --focus auto|url|keys
 --resume-in warp|gnome-terminal

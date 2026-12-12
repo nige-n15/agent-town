@@ -82,6 +82,9 @@ fi
 if ! command -v claude >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/claude" ] && [ ! -x "$HOME/.claude/local/claude" ]; then
   warn "The claude CLI was not found. It's only needed to resume ended sessions in a Warp tab."
 fi
+if ! python3 -c 'import PIL' >/dev/null 2>&1; then
+  say "(optional) sudo apt install python3-pil   needed for sexymod (pictures instead of kids)"
+fi
 if ! command -v wmctrl >/dev/null 2>&1; then
   say "(optional) sudo apt install wmctrl   lets the keyboard fallback raise the Warp window"
 fi

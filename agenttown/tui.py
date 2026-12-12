@@ -19,18 +19,16 @@ import time
 import tty
 from dataclasses import dataclass
 
-from . import sprites
+from . import sexymod, sprites
 from .opener import Opener
 from .sessions import Session, SessionStore, demo_sessions
 
 Color = tuple[int, int, int]
 HALF = "▀"  # upper half block: fg paints the top pixel, bg the bottom one
 
-CARD_W = 26
-CARD_H = 21  # bubble, tail, 15 sprite rows, ground, name, status, kerb
+# A card is: speech bubble, tail, the sprite (or picture), ground, name, status, kerb.
+# Its size follows the sprite: 26 x 21 for the kids, bigger for sexymod pictures (App._layout).
 SPRITE_TOP = 2
-GROUND = SPRITE_TOP + sprites.H // 2  # 17
-NAME_ROW, STATUS_ROW = GROUND + 1, GROUND + 2
 TOP_BAR, BOTTOM_BAR = 1, 1
 
 SKY_TOP: Color = (9, 14, 34)
@@ -48,6 +46,13 @@ SELECT: Color = (255, 206, 84)
 TREE: Color = (30, 86, 62)
 TREE_2: Color = (22, 66, 48)
 TRUNK: Color = (92, 60, 40)
+PAPER: Color = (250, 250, 250)
+HEART: Color = (255, 70, 110)
+HEART_ART = (".#.#.", "#####", "#####", ".###.", "..#..")
+HEART_PIX = tuple((x, y) for y, line in enumerate(HEART_ART) for x, ch in enumerate(line) if ch == "#")
+HEART_EDGE = tuple(sorted({
+    (x + dx, y + dy) for x, y in HEART_PIX for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+} - set(HEART_PIX)))
 
 STATUS = {
     "busy": ((255, 186, 40), "working"),
@@ -174,7 +179,8 @@ class Card:
 
 class App:
     def __init__(self, store: SessionStore | None, opener: Opener, fps: float = 6.0,
-                 show_ended: bool = True, demo: bool = False, refresh: float = 2.0):
+                 show_ended: bool = True, demo: bool = False, refresh: float = 2.0,
+                 pictures: bool = False, portrait: str = sexymod.DEFAULT_SIZE):
         self.store, self.opener, self.fps = store, opener, fps
         self.show_ended, self.demo, self.refresh_every = show_ended, demo, refresh
         self.sessions: list[Session] = demo_sessions() if demo else []
@@ -192,6 +198,63 @@ class App:
         self.prev: list[str] = []
         self.wake_r, self.wake_w = os.pipe()
         self.loaded = demo
+        # sexymod: pictures instead of kids
+        self.gallery = sexymod.Gallery(on_ready=self._wake)
+        self.portrait_size = portrait if portrait in sexymod.SIZES else sexymod.DEFAULT_SIZE
+        self.assigned: dict = {}
+        self.pictures = False
+        if pictures:
+            if sexymod.have_pillow():
+                self.pictures = True
+            else:
+                self.flash(sexymod.PILLOW_HINT, 12)
+        self._layout()
+
+    def _layout(self) -> None:
+        w, h = sexymod.SIZES[self.portrait_size] if self.pictures else (sprites.W, sprites.H)
+        self.sprite_w, self.sprite_h = w, h
+        self.card_w = w + 2
+        self.ground = SPRITE_TOP + h // 2
+        self.name_row, self.status_row = self.ground + 1, self.ground + 2
+        self.card_h = self.ground + 4  # + name, status, kerb
+        self.prev = []
+
+    def toggle_pictures(self) -> None:
+        if not self.pictures:
+            if not sexymod.have_pillow():
+                self.flash(sexymod.PILLOW_HINT, 10)
+                return
+            if not self.gallery.refresh(force=True):
+                self.flash(f"sexymod: no pictures yet. Put some in {self.gallery.folder} "
+                           "(or: agent-town sexymod add FILE...)", 12)
+                return
+        self.pictures = not self.pictures
+        self._layout()
+        self.flash("sexymod on  (i: next picture · +/-: size · m: kids)" if self.pictures else "the kids are back", 4)
+
+    def resize_portraits(self, step: int) -> None:
+        if not self.pictures:
+            return
+        names = list(sexymod.SIZES)
+        i = max(0, min(len(names) - 1, names.index(self.portrait_size) + step))
+        if names[i] != self.portrait_size:
+            self.portrait_size = names[i]
+            self._layout()
+            try:
+                sexymod.save_config(portrait=self.portrait_size)
+            except OSError:
+                pass
+        self.flash(f"picture size {self.portrait_size}", 2)
+
+    def next_picture(self, step: int = 1) -> None:
+        s = self.selected_session()
+        if not self.pictures or s is None:
+            self.flash("select an agent with sexymod on (m) to change its picture", 4)
+            return
+        pic = self.gallery.cycle(s.session_id, self.assigned.get(s.session_id), step)
+        if pic:
+            self.assigned[s.session_id] = pic
+            self.flash(f"{s.label} → {pic.name}", 4)
 
     # -- data
     def _refresher(self) -> None:
@@ -241,7 +304,7 @@ class App:
 
     def card_at(self, col: int, row: int) -> Session | None:
         for c in self.cards:
-            if c.x <= col < c.x + CARD_W and c.y <= row < c.y + CARD_H - 1:
+            if c.x <= col < c.x + self.card_w and c.y <= row < c.y + self.card_h - 1:
                 return c.session
         return None
 
@@ -251,7 +314,7 @@ class App:
             return
         ids = [s.session_id for s in vis]
         i = ids.index(self.selected) if self.selected in ids else -1
-        per_row = max(1, (self.size[0] - 2) // CARD_W)
+        per_row = max(1, (self.size[0] - 2) // self.card_w)
         i = 0 if i < 0 else max(0, min(len(ids) - 1, i + dx + dy * per_row))
         self.selected = ids[i]
         for c in self.cards:  # keep the selection on screen
@@ -259,8 +322,8 @@ class App:
                 view_h = self.size[1] - TOP_BAR - BOTTOM_BAR
                 if c.y < TOP_BAR:
                     self.scroll -= TOP_BAR - c.y
-                elif c.y + CARD_H > TOP_BAR + view_h:
-                    self.scroll += c.y + CARD_H - TOP_BAR - view_h
+                elif c.y + self.card_h > TOP_BAR + view_h:
+                    self.scroll += c.y + self.card_h - TOP_BAR - view_h
 
     def selected_session(self) -> Session | None:
         for s in self.visible():
@@ -316,9 +379,18 @@ class App:
         elif key == "e":
             self.show_ended = not self.show_ended
             self.flash("showing sleeping agents" if self.show_ended else "hiding sleeping agents", 2)
+        elif key == "m":
+            self.toggle_pictures()
+        elif key in ("i", "I"):
+            self.next_picture(1 if key == "i" else -1)
+        elif key in ("+", "="):
+            self.resize_portraits(1)
+        elif key in ("-", "_"):
+            self.resize_portraits(-1)
         elif key == "?":
             self.flash("click / Enter: jump to agent   right-click / r: resume ended in new tab   "
-                       "arrows/hjkl: select   e: toggle asleep   q: quit", 10)
+                       "arrows/hjkl: select   e: toggle asleep   m: sexymod pictures   "
+                       "i/I: next/previous picture   +/-: picture size   q: quit", 12)
 
     def on_mouse(self, b: int, col: int, row: int, press: bool) -> None:
         if b & 64:  # wheel
@@ -375,60 +447,102 @@ class App:
                     f.pixel(x0 + dx, top + dy, c)
 
     def _street(self, f: Frame, y0: int, margin: int, used: int) -> None:
-        f.band(y0 + GROUND, SNOW, SNOW)
-        f.band(y0 + NAME_ROW, SNOW, SNOW_2)
-        f.band(y0 + STATUS_ROW, SNOW_2, SNOW_2)
-        f.band(y0 + STATUS_ROW + 1, SNOW_EDGE, SKY_BOTTOM)
+        f.band(y0 + self.ground, SNOW, SNOW)
+        f.band(y0 + self.name_row, SNOW, SNOW_2)
+        f.band(y0 + self.status_row, SNOW_2, SNOW_2)
+        f.band(y0 + self.status_row + 1, SNOW_EDGE, SKY_BOTTOM)
         if margin >= 11:
-            self._tree(f, margin // 2 - 4, y0 + GROUND)
-            self._tree(f, margin + used + (margin - 9) // 2, y0 + GROUND)
+            self._tree(f, margin // 2 - 4, y0 + self.ground)
+            self._tree(f, margin + used + (margin - 9) // 2, y0 + self.ground)
 
     def _card(self, f: Frame, c: Card) -> None:
         s, x0, y0 = c.session, c.x, c.y
         sid = s.session_id
         selected, hovered = sid == self.selected, sid == self.hover
         poked = time.time() - self.poked.get(sid, 0) < 0.8
-        look = sprites.look_for(sid)
-        spr = sprites.frame(look, s.status, self.tick, poked)
-        sx, sy = x0 + 1, (y0 + SPRITE_TOP) * 2
+        pic = self.assigned.get(sid) if self.pictures else None
+        portrait = self.gallery.portrait(pic, self.portrait_size) if pic else None
+        w, h = (portrait.w, portrait.h) if portrait else (sprites.W, sprites.H)
+        gy = (y0 + self.ground) * 2  # first pixel row of the ground
+        sx, sy = x0 + (self.card_w - w) // 2, gy - h  # standing on it, centred in the card
 
         # shadow on the snow
-        gy = (y0 + GROUND) * 2
-        for x in range(sx + 4, sx + sprites.W - 4):
+        for x in range(sx + 4, sx + w - 4):
             f.pixel(x, gy, SELECT if selected else SHADOW)
         if selected:
             f.pixel(sx + 3, gy, SHADOW)
-            f.pixel(sx + sprites.W - 4, gy, SHADOW)
-        for py, row in enumerate(spr):
-            for px, col in enumerate(row):
-                if col is not None:
-                    f.pixel(sx + px, sy + py, col)
+            f.pixel(sx + w - 4, gy, SHADOW)
+        if portrait:
+            self._portrait(f, portrait, s.status, sx, sy, selected, poked)
+        else:
+            spr = sprites.frame(sprites.look_for(sid), s.status, self.tick, poked)
+            for py, row in enumerate(spr):
+                for px, col in enumerate(row):
+                    if col is not None:
+                        f.pixel(sx + px, sy + py, col)
 
         # speech bubble
         bubble, bfg, bbg, bold = self._bubble(s, selected or hovered)
         if bubble:
-            text = f" {_fit(bubble, CARD_W - 4)} "
-            bx = x0 + max(0, (CARD_W - len(text)) // 2)
+            text = f" {_fit(bubble, self.card_w - 4)} "
+            bx = x0 + max(0, (self.card_w - len(text)) // 2)
             f.text(bx, y0, text, bfg, bbg, bold)
-            tail = x0 + CARD_W // 2
+            tail = x0 + self.card_w // 2
             f.pixel(tail - 1, (y0 + 1) * 2, bbg)
             f.pixel(tail, (y0 + 1) * 2, bbg)
             f.pixel(tail, (y0 + 1) * 2 + 1, bbg)
 
         # name + status on the snow
-        name = _fit(s.label, CARD_W - 2)
-        nx = x0 + (CARD_W - len(name)) // 2
+        name = _fit(s.label, self.card_w - 2)
+        nx = x0 + (self.card_w - len(name)) // 2
         if selected:
-            f.text(nx - 1, y0 + NAME_ROW, f" {name} ", (255, 255, 255), INK, bold=True)
+            f.text(nx - 1, y0 + self.name_row, f" {name} ", (255, 255, 255), INK, bold=True)
         else:
-            f.text(nx, y0 + NAME_ROW, name, INK, bold=True, under=hovered)
+            f.text(nx, y0 + self.name_row, name, INK, bold=True, under=hovered)
         color, word = STATUS[s.status]
         age = _ago(s.updated_at)
         info = f"{word} · {age} · {s.where}" if age else f"{word} · {s.where}"
-        info = _fit(info, CARD_W - 4)
-        ix = x0 + (CARD_W - len(info) - 2) // 2
-        f.text(ix, y0 + STATUS_ROW, "●", color)
-        f.text(ix + 2, y0 + STATUS_ROW, info, INK_SOFT)
+        info = _fit(info, self.card_w - 4)
+        ix = x0 + (self.card_w - len(info) - 2) // 2
+        f.text(ix, y0 + self.status_row, "●", color)
+        f.text(ix + 2, y0 + self.status_row, info, INK_SOFT)
+
+    def _portrait(self, f: Frame, p: sexymod.Portrait, mood: str, sx: int, sy: int,
+                  selected: bool, poked: bool) -> None:
+        """A sexymod picture as a paper cut-out: bobs while working, flashes and beats a heart
+        when it needs you, goes grey when the session has ended."""
+        t = self.tick
+        flash = (t // 2) % 2 == 0
+        oy = 0
+        if mood == "busy":
+            oy = 0 if flash else -1
+        elif mood == "waiting":
+            oy = -1 if flash else 0
+        if poked:
+            oy -= 1
+        sy += oy
+        if mood == "waiting":
+            edge = HEART if flash else PAPER
+        elif selected:
+            edge = SELECT
+        elif mood == "ended":
+            edge = (150, 152, 170)
+        else:
+            edge = PAPER
+        for x, y in p.ink:
+            f.pixel(sx + x, sy + y, sprites.OUTLINE)
+        for x, y in p.paper:
+            f.pixel(sx + x, sy + y, edge)
+        for y, row in enumerate(p.grey if mood == "ended" else p.color):
+            for x, c in enumerate(row):
+                if c is not None:
+                    f.pixel(sx + x, sy + y, c)
+        if (mood == "waiting" and flash) or (selected and mood not in ("waiting", "ended")):
+            hx, hy = sx + p.w - 8, sy + 1
+            for x, y in HEART_EDGE:
+                f.pixel(hx + x, hy + y, PAPER)
+            for x, y in HEART_PIX:
+                f.pixel(hx + x, hy + y, HEART)
 
     def _bubble(self, s: Session, focused: bool) -> tuple[str, Color, Color, bool]:
         if s.status == "waiting":
@@ -452,6 +566,9 @@ class App:
         x = 1
         f.text(x, 0, "AGENT TOWN", (255, 214, 102), BAR_BG, bold=True)
         x += 12
+        if self.pictures:
+            f.text(x - 1, 0, "♥ sexymod", HEART, BAR_BG, bold=True)
+            x += 11
         with self.lock:
             everyone = list(self.sessions)
         for key in ("waiting", "busy", "idle", "ended"):
@@ -463,7 +580,8 @@ class App:
             f.text(x, 0, "●", color, BAR_BG)
             f.text(x + 2, 0, label[2:], BAR_FG, BAR_BG)
             x += len(label) + 3
-        hint = "click: jump · right-click: resume · e: asleep · ?: help · q: quit "
+        hint = ("click: jump · i: next picture · +/-: size · m: kids · ?: help · q: quit " if self.pictures
+                else "click: jump · right-click: resume · e: asleep · m: pictures · ?: help · q: quit ")
         if x + len(hint) < cols:
             f.text(cols - len(hint), 0, hint, (120, 128, 150), BAR_BG)
 
@@ -485,7 +603,7 @@ class App:
             bits.append(focus.session_id[:8])
             f.text(1, row, _fit("  ·  ".join(bits), cols - 2), BAR_FG, BAR_BG)
         elif vis:
-            f.text(1, row, "Hover a kid for details · click to jump to its Warp tab · arrows + Enter work too",
+            f.text(1, row, f"Hover {'anyone' if self.pictures else 'a kid'} for details · click to jump to its Warp tab · arrows + Enter work too",
                    (120, 128, 150), BAR_BG)
 
     def draw(self) -> None:
@@ -499,26 +617,28 @@ class App:
         self.size = (cols, rows)
         f = Frame(cols, rows)
         vis = self.visible()
-        per_row = max(1, (cols - 2) // CARD_W)
-        used = min(len(vis), per_row) * CARD_W
+        per_row = max(1, (cols - 2) // self.card_w)
+        used = min(len(vis), per_row) * self.card_w
         margin = max(0, (cols - used) // 2)
         streets = math.ceil(len(vis) / per_row) if vis else 0
         view_h = rows - TOP_BAR - BOTTOM_BAR
-        self.scroll = max(0, min(self.scroll, streets * CARD_H - view_h))
+        self.scroll = max(0, min(self.scroll, streets * self.card_h - view_h))
         # When everyone fits, stand them at the bottom of the screen with sky above.
-        top = TOP_BAR + max(0, view_h - streets * CARD_H)
+        top = TOP_BAR + max(0, view_h - streets * self.card_h)
         self._sky(f, margin, top - TOP_BAR)
         if vis and top > TOP_BAR:
-            for r in range(top + streets * CARD_H, rows):
+            for r in range(top + streets * self.card_h, rows):
                 f.band(r, SNOW_2)
         self.cards = []
+        if self.pictures:
+            self.assigned = self.gallery.assign(vis)
         for i in range(streets):
-            y0 = top + i * CARD_H - self.scroll
-            if y0 + CARD_H <= 0 or y0 >= rows:
+            y0 = top + i * self.card_h - self.scroll
+            if y0 + self.card_h <= 0 or y0 >= rows:
                 continue
             self._street(f, y0, margin, used)
             for j, s in enumerate(vis[i * per_row:(i + 1) * per_row]):
-                card = Card(s, margin + j * CARD_W, y0)
+                card = Card(s, margin + j * self.card_w, y0)
                 self.cards.append(card)
                 self._card(f, card)
         if not vis:
