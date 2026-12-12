@@ -59,12 +59,15 @@ agent-town --sexymod / --kids                                   # either one, ju
 - Pictures live in `~/.config/agent-town/sexymod/` (or the folder you set). Drop files in
   there directly if you like: jpg, png, webp, gif or bmp. New ones are picked up within seconds.
 - A picture named after a project folder or session name (`rust-sandbox.jpg`) always goes to
-  that agent. Everyone else gets a picture of their own from the rest (repeats only when
-  there are more agents than pictures).
+  that agent. Everyone else gets a picture of their own from the rest, dealt at random each
+  run (repeats only when there are more agents than pictures). Press `s` to deal again.
 - Select an agent and press `i` (or `I`) for its next (or previous) picture; that choice is
   remembered for the session. `+` and `-` change the picture size (S, M, L, XL).
 - Photos are cropped to fill the frame, keeping the upper middle. A PNG with a transparent
   background is drawn as a cut-out of just the figure.
+- In terminals that can show images (Warp, kitty, Ghostty, WezTerm) the pictures are drawn
+  at full resolution; anywhere else they're made of coloured blocks. `AGENT_TOWN_IMAGES=0`
+  forces the blocks.
 - Moods still show: working agents bob, an agent that needs you flashes red with a beating
   heart, the selected one gets a gold frame and a heart, ended ones go grey.
 - Pictures are only read locally and never leave the computer. Uninstalling leaves
@@ -79,7 +82,7 @@ agent-town --sexymod / --kids                                   # either one, ju
 | ended                            | desktop sessions reopen in the app; CLI ones resume in a new Warp tab | `claude --resume <id>` in a new Warp tab |
 
 Keys: arrows / `hjkl` select, `Enter` open, `r` resume, `e` show/hide asleep, `m` pictures/kids,
-`i`/`I` next/previous picture, `+`/`-` picture size, `?` help, `q` quit.
+`i`/`I` next/previous picture, `s` shuffle pictures, `+`/`-` picture size, `?` help, `q` quit.
 Mouse wheel scrolls when there are more agents than fit.
 
 ## How it finds things
