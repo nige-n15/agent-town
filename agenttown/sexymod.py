@@ -9,7 +9,8 @@ point it at). Each picture becomes a little paper cut-out standing in the snow:
   * press `i` on a selected agent to give it the next picture (remembered per session).
 
 Photos are cropped to fit; PNGs with a transparent background are drawn as cut-outs.
-Reading images needs Pillow (on Debian/Ubuntu/Mint: sudo apt install python3-pil).
+Reading images needs Pillow (Debian/Ubuntu/Mint: sudo apt install python3-pil;
+macOS: python3 -m pip install --user pillow, or brew install pillow for Homebrew's Python).
 """
 from __future__ import annotations
 
@@ -91,7 +92,10 @@ def have_pillow() -> bool:
     return True
 
 
-PILLOW_HINT = "sexymod needs Pillow to read pictures: sudo apt install python3-pil"
+PILLOW_HINT = "sexymod needs Pillow to read pictures: " + (
+    "python3 -m pip install --user pillow (Homebrew Python: brew install pillow)"
+    if sys.platform == "darwin" else "sudo apt install python3-pil"
+)
 
 
 def slug(text: str) -> str:
@@ -211,7 +215,7 @@ class Gallery:
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
         self.pictures: list[Path] = []
-        self.scanned_at = 0.0
+        self.scanned_at = float("-inf")  # time.monotonic() may start near 0 (macOS's Python 3.9)
         self.sticky: dict[str, Path] = {}  # session id -> picture, for this run
         self.picks: dict[str, str] = self._load_picks()  # session id -> file name, chosen with `i`
         self.cache: dict[tuple, Portrait | None] = {}

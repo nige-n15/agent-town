@@ -3,7 +3,8 @@
 Live session in Warp      open its pane's WARP_FOCUS_URL (warp://session/<pane uuid>), which
                           raises the window, selects the tab and focuses the pane.
                           Fallbacks: find the pane in Warp's state DB by folder, then
-                          raise the window and press the tab's Ctrl+N shortcut.
+                          raise the window and press the tab's Ctrl+N shortcut (Cmd+N on a
+                          Mac, which needs Accessibility permission for your terminal).
 Session in the desktop app  claude://code/continue?session=<local id>
 Ended session             a new Warp tab running `claude --resume <id>`, via a Tab Config.
 """
@@ -15,15 +16,33 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from .sessions import Session
 
+IS_MAC = sys.platform == "darwin"
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
 DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-WARP_FLAVOURS = (("warp-terminal", "warp"), ("warp-terminal-preview", "warppreview"))
 RESUME_CONFIG = "agent_town_resume"
+
+if IS_MAC:
+    _GROUP = Path.home() / "Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support"
+    _OLD = Path.home() / "Library/Application Support"
+    # (state DB, link scheme, app name) per Warp channel; older Warp kept the DB outside the group
+    WARP_DBS = [
+        (base / f"dev.warp.Warp-{chan}" / "warp.sqlite", scheme, app)
+        for chan, scheme, app in (("Stable", "warp", "Warp"), ("Preview", "warppreview", "WarpPreview"))
+        for base in (_GROUP, _OLD)
+    ]
+    TAB_CONFIG_DIR = Path.home() / ".warp" / "tab_configs"
+else:
+    WARP_DBS = [
+        (STATE_HOME / "warp-terminal" / "warp.sqlite", "warp", "warp"),
+        (STATE_HOME / "warp-terminal-preview" / "warp.sqlite", "warppreview", "warppreview"),
+    ]
+    TAB_CONFIG_DIR = DATA_HOME / "warp-terminal" / "tab_configs"
 
 
 def _spawn(argv: list[str]) -> None:
@@ -56,9 +75,9 @@ def _same_dir(a: str, b: str) -> bool:
 def warp_panes() -> list[dict]:
     """Terminal panes from Warp's session-restore DB, with their tab position."""
     panes = []
-    for dirname, scheme in WARP_FLAVOURS:
-        db = STATE_HOME / dirname / "warp.sqlite"
-        if not db.exists():
+    seen: set[str] = set()
+    for db, scheme, app in WARP_DBS:
+        if scheme in seen or not db.exists():
             continue
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
@@ -74,6 +93,7 @@ def warp_panes() -> list[dict]:
             con.close()
         except sqlite3.Error:
             continue
+        seen.add(scheme)
         tab_pos: dict[tuple[int, int], int] = {}
         for window_id, tab_id, cwd, uuid in rows:
             per_window = [k for k in tab_pos if k[0] == window_id]
@@ -81,7 +101,8 @@ def warp_panes() -> list[dict]:
             if key not in tab_pos:
                 tab_pos[key] = len(per_window)
             panes.append(
-                {"scheme": scheme, "window": window_id, "tab_index": tab_pos[key], "cwd": cwd or "", "uuid": uuid}
+                {"scheme": scheme, "app": app, "window": window_id, "tab_index": tab_pos[key],
+                 "cwd": cwd or "", "uuid": uuid}
             )
     return panes
 
@@ -139,13 +160,36 @@ def _send_ctrl_key(key: str) -> bool:
         x11.XCloseDisplay(dpy)
 
 
+# --------------------------------------------------------------------------- macOS helper (fallback only)
+
+
+def _mac_switch_tab(app: str, idx: int) -> bool:
+    """Bring Warp to the front and press Cmd+N for tab idx+1 (Cmd+1, then Ctrl+Tab, past 9).
+
+    Pressing keys goes through System Events, which macOS only allows once you've given your
+    terminal app Accessibility permission (System Settings > Privacy & Security); without it
+    this fails and returns False.
+    """
+    if idx < 9:
+        keys = f'keystroke "{idx + 1}" using command down'
+    else:
+        keys = 'keystroke "1" using command down\n' + "\n".join(
+            ["delay 0.05", "key code 48 using control down"] * idx
+        )
+    script = f'tell application "{app}" to activate\ndelay 0.25\ntell application "System Events"\n{keys}\nend tell'
+    try:
+        return subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 # --------------------------------------------------------------------------- opener
 
 
 class Opener:
     def __init__(self, dry_run: bool = False, resume_in: str = "warp", focus: str = "auto"):
         self.dry_run = dry_run
-        self.resume_in = resume_in  # warp | gnome-terminal
+        self.resume_in = resume_in  # warp | gnome-terminal (Linux only)
         self.focus = focus  # auto | url | keys
         self.log: list[str] = []
 
@@ -154,11 +198,11 @@ class Opener:
         self.log.append(f"open {url}")
         if self.dry_run:
             return
-        for argv in (["xdg-open", url], ["gio", "open", url]):
+        for argv in (["open", url],) if IS_MAC else (["xdg-open", url], ["gio", "open", url]):
             if shutil.which(argv[0]):
                 _spawn(argv)
                 return
-        raise RuntimeError("no xdg-open / gio to open links with")
+        raise RuntimeError("no open / xdg-open / gio to open links with")
 
     # -- actions
     def primary(self, s: Session) -> str:
@@ -215,6 +259,10 @@ class Opener:
         self.log.append(f"keys tab {idx + 1}")
         if self.dry_run:
             return f"(dry run) would switch to Warp tab {idx + 1}"
+        if IS_MAC:
+            if _mac_switch_tab(pane["app"], idx):
+                return f"Switched to Warp tab {idx + 1} for '{s.label}'{note}"
+            return None
         win = _warp_window_id()
         if win:
             subprocess.run(["wmctrl", "-ia", win], timeout=2)
@@ -232,7 +280,7 @@ class Opener:
         )
         cmd = f"{shlex.quote(claude)} --resume {shlex.quote(s.session_id)}"
         cwd = s.cwd if s.cwd and os.path.isdir(s.cwd) else str(Path.home())
-        if self.resume_in == "gnome-terminal":
+        if self.resume_in == "gnome-terminal" and not IS_MAC:
             self.log.append(f"gnome-terminal {cwd}: {cmd}")
             if not self.dry_run:
                 _spawn(["gnome-terminal", f"--working-directory={cwd}", "--", "bash", "-lc", f"{cmd}; exec bash"])
@@ -252,7 +300,7 @@ class Opener:
                 "",
             ]
         )
-        cfg_dir = DATA_HOME / "warp-terminal" / "tab_configs"
+        cfg_dir = TAB_CONFIG_DIR
         self.log.append(f"tab config {cfg_dir / (RESUME_CONFIG + '.toml')}: {cmd}")
         if not self.dry_run:
             cfg_dir.mkdir(parents=True, exist_ok=True)

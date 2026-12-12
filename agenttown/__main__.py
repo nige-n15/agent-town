@@ -53,9 +53,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hide-ended", action="store_true", help="start with sleeping (ended) agents hidden")
     p.add_argument("--fps", type=float, default=6, help="animation frames per second (default 6)")
     p.add_argument("--resume-in", choices=("warp", "gnome-terminal"), default="warp",
-                   help="where ended sessions are resumed (default: a new Warp tab)")
+                   help="where ended sessions are resumed (default: a new Warp tab; gnome-terminal is Linux only)")
     p.add_argument("--focus", choices=("auto", "url", "keys"), default="auto",
-                   help="how to jump to a Warp tab: focus link, Ctrl+N keystroke, or auto (link, then keys)")
+                   help="how to jump to a Warp tab: focus link, Ctrl+N keystroke (Cmd+N on a Mac), "
+                        "or auto (link, then keys)")
     p.add_argument("--demo", action="store_true", help="show a street of made-up agents")
     mod = p.add_mutually_exclusive_group()
     mod.add_argument("--sexymod", action="store_true", help="show each agent as one of your pictures (this run)")

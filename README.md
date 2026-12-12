@@ -9,16 +9,17 @@ agent-town --demo       # a street of made-up agents, to see every mood
 agent-town --list       # print what it found and exit
 ```
 
-No dependencies: Linux and Python 3.10+ standard library only. (The optional picture mode,
-sexymod, needs Pillow: `sudo apt install python3-pil`.)
+No dependencies: Linux or macOS, and the Python 3.9+ standard library. (The optional picture
+mode, sexymod, needs Pillow: see [On a Mac](#on-a-mac) or `sudo apt install python3-pil`.)
 
 ## Install (on each computer)
 
-Copy `agent-town-<version>.tar.gz` over, then:
+Clone this repo (or copy `agent-town-<version>.tar.gz` over and unpack it), then run its
+installer:
 
 ```
-tar xzf agent-town-0.3.0.tar.gz
-./agent-town-0.3.0/install.sh
+git clone https://github.com/nige-n15/agent-town.git
+./agent-town/install.sh
 ```
 
 That puts the app in `~/.local/share/agent-town`, the `agent-town` command in `~/.local/bin`, and
@@ -28,6 +29,25 @@ to upgrade. `install.sh --no-hooks` skips the hook. To remove everything:
 `~/.local/share/agent-town/uninstall.sh`.
 
 To build the package from this folder: `./make-dist.sh` (writes `dist/agent-town-<version>.tar.gz`).
+
+### On a Mac
+
+The same steps work on macOS, with a few differences:
+
+- **Python:** macOS's own `python3` (3.9, from `xcode-select --install`) is enough, and so is
+  Homebrew's.
+- **PATH:** `~/.local/bin` isn't on a Mac's PATH by default. The installer tells you the line to
+  add to `~/.zshrc`.
+- **sexymod:** `python3 -m pip install --user pillow`, or `brew install pillow` if you use
+  Homebrew's Python.
+- **Finding sessions:** there's no `/proc`, so Agent Town asks `ps`. It learns which Warp tab a
+  session is in from the status hook, so keep the hook installed. A session that was already
+  running when you installed it gets linked to its tab after its next prompt or tool call.
+- **Fallbacks:** if Warp's tab link is missing, Agent Town looks in Warp's state DB under
+  `~/Library/Group Containers/`. macOS may ask whether your terminal can access another app's
+  data. As a last resort it presses `Cmd+<n>`, which only works after you give Warp
+  Accessibility permission (System Settings > Privacy & Security > Accessibility).
+- `--resume-in gnome-terminal` is Linux-only; on a Mac ended sessions always resume in Warp.
 
 ## What the kids are doing
 
@@ -86,17 +106,19 @@ Mouse wheel scrolls when there are more agents than fit.
 
 - **Sessions:** `~/.claude/sessions/<pid>.json` (live registry: name, status, folder) plus
   transcripts in `~/.claude/projects/*/*.jsonl` (title, last prompt, current tool). Liveness is
-  checked against `/proc`. Everything is read-only.
+  checked against `/proc` on Linux and `ps` on a Mac. Everything is read-only.
 - **Which Warp tab:** every Warp pane exports `WARP_FOCUS_URL=warp://session/<pane id>`, and
-  `claude` inherits it. Agent Town reads it from `/proc/<pid>/environ` and opens the link, which
-  makes Warp raise the window and focus that pane. If it's missing, it looks the pane up by folder
-  in Warp's state DB (`~/.local/state/warp-terminal/warp.sqlite`). As a last resort it presses the
-  tab's `Ctrl+<n>` shortcut (`--focus keys`).
+  `claude` and its hooks inherit it. The status hook notes it for each session (and Agent Town
+  can also read it from the process itself), then opens the link, which makes Warp raise the
+  window and focus that pane. If it's missing, it looks the pane up by folder in Warp's state DB
+  (`~/.local/state/warp-terminal/warp.sqlite`; on a Mac under `~/Library/Group Containers/`). As a
+  last resort it presses the tab's `Ctrl+<n>` shortcut (`Cmd+<n>` on a Mac; `--focus keys`).
 - **Resuming in Warp:** writes a Warp Tab Config to
-  `~/.local/share/warp-terminal/tab_configs/agent_town_resume.toml` and opens
+  `~/.local/share/warp-terminal/tab_configs/agent_town_resume.toml` (`~/.warp/tab_configs/` on a
+  Mac) and opens
   `warp://tab_config/agent_town_resume`. It shows up in Warp's `+` menu as
   "Agent Town: resume session" and is overwritten on each resume. Use `--resume-in gnome-terminal`
-  to resume elsewhere.
+  to resume elsewhere (Linux only).
 
 - **Needs you:** a Claude Code hook (`agenttown/hook.py`, added by `install.sh` or
   `agent-town --install-hooks`) runs on permission prompts, questions, tool results, prompt
