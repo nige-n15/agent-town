@@ -1,0 +1,66 @@
+# Runs the tests on Linux and macOS for every pull request and every push to main.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux, Python 3.12
+            os: ubuntu-latest
+            python: "3.12"
+          - name: macOS, Python 3.13
+            os: macos-latest
+            python: "3.13"
+          - name: macOS, Apple's Python 3.9
+            os: macos-latest
+            python: system
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        if: matrix.python != 'system'
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Use Apple's own python3
+        if: matrix.python == 'system'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/bin/python3"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Python and Pillow (Pillow is only for the sexymod test)
+        run: |
+          python3 --version
+          python3 -m pip install --user --quiet pillow || python3 -m pip install --quiet pillow
+
+      - name: Tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Install, list, uninstall (with macOS's own bash 3.2 on a Mac)
+        env:
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude
+        run: |
+          sh=bash
+          if [ "$RUNNER_OS" = macOS ]; then sh=/bin/bash; fi
+          $sh --version | head -1
+          $sh ./install.sh
+          ~/.local/bin/agent-town --version
+          ~/.local/bin/agent-town --list --demo
+          grep -q agenttown/hook.py "$CLAUDE_CONFIG_DIR/settings.json"
+          $sh ~/.local/share/agent-town/uninstall.sh
+          if grep -q agenttown/hook.py "$CLAUDE_CONFIG_DIR/settings.json"; then exit 1; fi
+          test ! -e ~/.local/bin/agent-town

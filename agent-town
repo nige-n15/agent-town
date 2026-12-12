@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
 # Agent Town launcher. Works from anywhere, including via a symlink in ~/.local/bin.
-here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# (Follows the link by hand: macOS before 12.3 has no `readlink -f`.)
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"; src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+here="$(cd -P "$(dirname "$src")" && pwd)"
 PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m agenttown "$@"

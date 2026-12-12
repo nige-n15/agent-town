@@ -4,7 +4,7 @@ Everything here is local and read-only:
 
   ~/.claude/sessions/<pid>.json         registry of interactive sessions (name, status, cwd)
   ~/.claude/projects/<slug>/<id>.jsonl  transcripts (title, last prompt, current tool)
-  /proc/<pid>/{stat,environ}            liveness, and the Warp pane the session runs in
+  running processes (agenttown/procs.py) liveness, and the Warp pane the session runs in
   ~/.local/state/agent-town/status/     written by our Claude Code hook (agenttown/hook.py):
                                         tells us when a session is waiting on you
 """
@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
+
+from . import procs
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 HOOK_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "agent-town" / "status"
@@ -90,94 +92,24 @@ class TranscriptInfo:
     mtime: float = 0.0
 
 
-# --------------------------------------------------------------------------- /proc
-
-
-def _proc_stat(pid: int) -> list[str] | None:
-    try:
-        data = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    # Fields after "(comm)": [0]=state(3) [1]=ppid(4) ... [19]=starttime(22)
-    return data[data.rindex(")") + 2 :].split()
-
-
-def _alive(pid: int, proc_start) -> bool:
-    st = _proc_stat(pid)
-    if st is None or st[0] == "Z":
-        return False
-    if proc_start:
-        return len(st) > 19 and st[19] == str(proc_start)
-    return True
-
-
-_BOOT_TIME: float | None = None
-
-
-def _boot_time() -> float:
-    global _BOOT_TIME
-    if _BOOT_TIME is None:
-        _BOOT_TIME = 0.0
-        try:
-            for line in Path("/proc/stat").read_text().splitlines():
-                if line.startswith("btime "):
-                    _BOOT_TIME = float(line.split()[1])
-                    break
-        except (OSError, ValueError):
-            pass
-    return _BOOT_TIME
-
-
-def _children(pid: int) -> list[int]:
-    kids: list[int] = []
-    for f in Path(f"/proc/{pid}/task").glob("*/children"):
-        try:
-            kids += [int(c) for c in f.read_text().split()]
-        except (OSError, ValueError):
-            pass
-    return kids
+# --------------------------------------------------------------------------- processes
 
 
 def command_started_since(pid: int, since: float) -> bool:
     """Did this Claude process start a shell command (its Bash tool) after `since`?
 
     There is no hook for "permission approved", but an approved Bash command shows up right
-    away as a child process: bash -c "source ~/.claude/shell-snapshots/snapshot-... && <cmd>".
+    away as a child process: bash -c "source ~/.claude/shell-snapshots/snapshot-... && <cmd>"
+    (zsh on a Mac).
     """
-    boot, hz = _boot_time(), os.sysconf("SC_CLK_TCK")
-    for kid in _children(pid):
-        st = _proc_stat(kid)
-        if not st or len(st) < 20 or st[0] == "Z":
-            continue
-        if boot + int(st[19]) / hz <= since:
-            continue
-        try:
-            cmd = Path(f"/proc/{kid}/cmdline").read_bytes()
-        except OSError:
-            continue
-        if b"shell-snapshots/snapshot-" in cmd:
-            return True
-    return False
-
-
-def _proc_env(pid: int) -> dict[str, str]:
-    try:
-        raw = Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError:
-        return {}
-    env = {}
-    for item in raw.split(b"\0"):
-        k, sep, v = item.partition(b"=")
-        if sep:
-            env[k.decode(errors="replace")] = v.decode(errors="replace")
-    return env
+    return any("shell-snapshots/snapshot-" in cmd for cmd in procs.commands_since(pid, since))
 
 
 def focus_info(pid: int, depth: int = 6) -> tuple[str | None, str]:
     """Return (warp focus url, TERM_PROGRAM) for a process, checking its parents too."""
     term = ""
     while pid and pid > 1 and depth > 0:
-        env = _proc_env(pid)
+        env = procs.environ(pid)
         term = term or env.get("TERM_PROGRAM", "")
         url = env.get("WARP_FOCUS_URL")
         if url and FOCUS_URL_RE.match(url):
@@ -185,8 +117,7 @@ def focus_info(pid: int, depth: int = 6) -> tuple[str | None, str]:
         for k, v in env.items():
             if "WARP" in k and FOCUS_URL_RE.match(v):
                 return v, term
-        st = _proc_stat(pid)
-        pid = int(st[1]) if st and len(st) > 1 else 0
+        pid = procs.parent(pid)
         depth -= 1
     return None, term
 
@@ -328,11 +259,24 @@ def _hook_state(sid: str) -> dict | None:
     return d if isinstance(d, dict) and isinstance(d.get("ts"), (int, float)) else None
 
 
-def _apply_hook(s: Session) -> None:
+def _fresh_hook(s: Session) -> dict | None:
+    """What the status hook last noted for this session, if it was noted by the current process."""
+    h = _hook_state(s.session_id)
+    return h if h and h["ts"] >= s.started_at - 1 else None
+
+
+def _hook_terminal(h: dict | None) -> tuple[str | None, str] | None:
+    """(Warp focus url, TERM_PROGRAM) as the hook saw them; None if this hook is too old to say."""
+    if not h or not isinstance(h.get("term_program"), str):
+        return None
+    url = h.get("focus_url")
+    return (url if isinstance(url, str) and FOCUS_URL_RE.match(url) else None), h["term_program"]
+
+
+def _apply_hook(s: Session, h: dict | None) -> None:
     """Blend in what the status hook saw. The registry knows busy/idle well; only the hook
     knows a session is stuck on a permission prompt or a question."""
-    h = _hook_state(s.session_id)
-    if not h or h["ts"] < s.started_at - 1:
+    if not h:
         return
     if h.get("status") == "waiting":
         # Interrupted (Esc) or otherwise moved on without a hook firing: the registry says idle
@@ -406,7 +350,7 @@ class SessionStore:
             s = Session(
                 session_id=sid,
                 pid=pid,
-                alive=_alive(pid, d.get("procStart")),
+                alive=procs.alive(pid, d.get("procStart"), (d.get("startedAt") or 0) / 1000),
                 cwd=d.get("cwd") or "",
                 name=d.get("name") or "",
                 kind=d.get("kind") or "",
@@ -453,8 +397,9 @@ class SessionStore:
                 continue
             if s.alive:
                 s.status = _map_status(s.raw_status)
-                _apply_hook(s)
-                s.focus_url, s.term_program = focus_info(s.pid)
+                h = _fresh_hook(s)
+                _apply_hook(s, h)
+                s.focus_url, s.term_program = _hook_terminal(h) or focus_info(s.pid)
             else:
                 s.status = "ended"
             out.append(s)

@@ -24,6 +24,10 @@ SID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 KEEP_DAYS = 3
 WAITING_TOOLS = {"AskUserQuestion": "has a question for you", "ExitPlanMode": "plan ready for review"}
 FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")
+# Warp exports WARP_FOCUS_URL=warp://session/<32-hex pane uuid> into every local pane, and the
+# hook inherits it from Claude Code: noting it here tells the monitor which tab to jump to
+# without reading another process's environment (which macOS makes hard).
+FOCUS_URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*://session/[0-9a-fA-F]{32}$")
 
 
 def _describe(tool: str, inp: object) -> str:
@@ -64,6 +68,14 @@ def classify(ev: dict) -> tuple[str, str, str] | None:
     return None
 
 
+def _terminal() -> tuple[str, str]:
+    """(Warp focus url or "", TERM_PROGRAM) of the terminal this session runs in."""
+    url = os.environ.get("WARP_FOCUS_URL") or ""
+    if not FOCUS_URL_RE.match(url):
+        url = next((v for k, v in os.environ.items() if "WARP" in k and FOCUS_URL_RE.match(v)), "")
+    return url, os.environ.get("TERM_PROGRAM") or ""
+
+
 def _read(path: Path) -> dict | None:
     try:
         d = json.loads(path.read_text())
@@ -101,6 +113,7 @@ def record(ev: dict, status: str, detail: str, tid: str, now: float) -> None:
             "cwd": ev.get("cwd") or "",
             "ts": now,
         }
+        rec["focus_url"], rec["term_program"] = _terminal()
         tmp = path.with_name(f".{sid}.tmp")
         tmp.write_text(json.dumps(rec))
         os.replace(tmp, path)
