@@ -36,6 +36,24 @@ def _sleeper(seconds: float = 6, **env: str) -> subprocess.Popen:
     )
 
 
+def _claude_like(folder: Path, seconds: float = 20) -> subprocess.Popen:
+    """A stand-in for a running Claude Code: a script named `claude` that waits.
+
+    Its command line reads `/bin/sh <folder>/bin/claude`, like `node /path/to/claude`.
+    """
+    (folder / "bin").mkdir(exist_ok=True)
+    script = folder / "bin" / "claude"
+    script.write_text(f"#!/bin/sh\nsleep {seconds}\ntrue\n")  # `true` keeps sh from exec'ing sleep
+    script.chmod(0o755)
+    return subprocess.Popen([str(script)])
+
+
+def _ps_row(pid: int) -> str:
+    """What ps says about a process, for failure messages."""
+    return subprocess.run(["ps", "-ww", "-o", "pid=,stat=,lstart=,command=", "-p", str(pid)],
+                          capture_output=True, text=True).stdout.strip() or f"(ps shows no process {pid})"
+
+
 def _env(tmp: Path) -> dict[str, str]:
     """Environment that points Agent Town and its hook at a scratch folder."""
     return {
@@ -57,14 +75,20 @@ class _Backend:
         procs._TABLE = (0.0, {})  # don't reuse the macOS ps listing between checks
         procs._ENVS.clear()
         self.kids: list[subprocess.Popen] = []
+        self.tmp = Path(tempfile.mkdtemp(prefix="agent-town-test-"))
 
     def tearDown(self):
         for k in self.kids:
             k.kill()
             k.wait()
+        shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_this_process_is_alive(self):
-        self.assertTrue(type(self).alive(os.getpid(), None, time.time()))
+    def test_a_running_claude_is_alive(self):
+        k = _claude_like(self.tmp)
+        self.kids.append(k)
+        time.sleep(0.3)
+        started_at = time.time()
+        self.assertTrue(type(self).alive(k.pid, None, started_at), _ps_row(k.pid))
 
     def test_ended_process_is_not_alive(self):
         k = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -119,14 +143,46 @@ class MacProcs(_Backend, unittest.TestCase):
     environ = staticmethod(procs._mac_environ) if sys.platform == "darwin" else None
     commands_since = staticmethod(procs._mac_commands_since)
 
-    def test_newer_process_with_same_pid_is_not_alive(self):
-        # A registry entry from a day ago can't belong to a process that started just now.
-        self.assertFalse(procs._mac_alive(os.getpid(), None, time.time() - 86400))
+    def test_a_pid_taken_by_another_program_is_not_alive(self):
+        k = _sleeper()
+        self.kids.append(k)
+        time.sleep(0.3)
+        self.assertFalse(procs._mac_alive(k.pid, None, time.time()), _ps_row(k.pid))
 
     def test_start_time_is_parsed(self):
-        row = procs._table().get(os.getpid())
-        self.assertIsNotNone(row)
-        self.assertLess(abs(row[1] - time.time()), 3600)  # this test run started recently
+        t0 = time.time()
+        k = subprocess.Popen(["sleep", "3"])
+        self.kids.append(k)
+        time.sleep(0.3)
+        row = procs._table().get(k.pid)
+        self.assertIsNotNone(row, _ps_row(k.pid))
+        # Not a failure, but worth seeing in the log: how far ps's start times are from the clock.
+        sys.stderr.write(f"[ps start time minus clock: {row[1] - int(t0):+.0f}s] ")
+        self.assertLess(abs(row[1] - t0), 3600)
+
+
+class ClaudeCommands(unittest.TestCase):
+    def test_is_claude(self):
+        yes = [
+            "claude",
+            "claude --resume 1234",
+            "/Users/me/.local/bin/claude --model opus",
+            "node /opt/homebrew/bin/claude",
+            "/bin/sh /tmp/x/claude",
+            "/Users/me/Library/Application Support/Claude/claude-code/2.1.341/abc/claude --output-format stream-json",
+        ]
+        no = [
+            "/Applications/Claude.app/Contents/MacOS/Claude",
+            "/Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer) --type=renderer",
+            "python3 -c pass",
+            "vim CLAUDE.md",
+            "(claude)",
+            "",
+        ]
+        for cmd in yes:
+            self.assertTrue(procs.is_claude(cmd), cmd)
+        for cmd in no:
+            self.assertFalse(procs.is_claude(cmd), cmd)
 
 
 class HookAndScan(unittest.TestCase):
@@ -163,15 +219,16 @@ class HookAndScan(unittest.TestCase):
 
     def test_list_links_a_live_session_to_its_tab(self):
         # A stand-in for a running `claude`, which the hook saw in a Warp tab.
-        k = _sleeper(20)
+        k = _claude_like(self.tmp)
         self.kids.append(k)
         time.sleep(0.5)
         sid = "test-session-live-0003"
         reg = self.tmp / "claude" / "sessions"
         reg.mkdir(parents=True)
+        started_at = time.time()
         (reg / f"{k.pid}.json").write_text(json.dumps({
             "sessionId": sid, "pid": k.pid, "cwd": str(self.tmp), "name": "live-one",
-            "startedAt": int(time.time() * 1000), "status": "idle",
+            "startedAt": int(started_at * 1000), "status": "idle",
         }))
         dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait()
@@ -186,7 +243,8 @@ class HookAndScan(unittest.TestCase):
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout
         lines = {ln.split()[3]: ln for ln in out.splitlines() if ln[:1] != " " and len(ln.split()) > 3}
-        self.assertIn("live-one", lines, out)
+        why = f"{out}\nsession started at {time.ctime(started_at)}; ps: {_ps_row(k.pid)}"
+        self.assertIn("live-one", lines, why)
         self.assertTrue(lines["live-one"].startswith("idle"), out)
         self.assertIn(" warp ", lines["live-one"], out)
         self.assertIn(f"focus:    {FOCUS}", out)

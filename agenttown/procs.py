@@ -151,13 +151,21 @@ def _table() -> dict[int, tuple[int, float, str, str]]:
     return rows
 
 
+def is_claude(command: str) -> bool:
+    """Does this command line run Claude Code? `claude ...`, a path ending in /claude (as the
+    desktop app starts it), or node running one. The Claude app itself ("Claude") is not."""
+    return any(tok.rsplit("/", 1)[-1] == "claude" for tok in command.split()[:4])
+
+
 def _mac_alive(pid: int, proc_start, started_at: float) -> bool:
     row = _table().get(pid)
     if row is None or row[2].startswith("Z"):
         return False
-    # A session starts after its process does. A process that started later is a new one
-    # that happens to have the same pid. (ps gives whole seconds, hence the slack.)
-    return not started_at or not row[1] or row[1] <= started_at + 2
+    # The registry file is named after the pid, so a new Claude Code that gets the same pid
+    # replaces it, and anything else that gets the pid isn't Claude Code. (Comparing start
+    # times was not reliable enough here: ps gives whole seconds, and on GitHub's Mac test
+    # machines it disagreed with the clock by more than that.)
+    return is_claude(row[3])
 
 
 def _mac_parent(pid: int) -> int:
@@ -196,7 +204,7 @@ def alive(pid: int, proc_start=None, started_at: float = 0.0) -> bool:
     """Is `pid` still the process that registered a session started at `started_at`?
 
     On Linux `proc_start` (the registry's procStart: /proc start time in clock ticks) settles it;
-    on macOS the process must have started no later than the session did.
+    on macOS the process must still be running `claude`.
     """
     return _mac_alive(pid, proc_start, started_at) if IS_MAC else _linux_alive(pid, proc_start, started_at)
 
