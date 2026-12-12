@@ -1,0 +1,90 @@
+# Agent Town
+
+A terminal monitor for your Claude Code sessions. Each session is a little paper-cut-out kid
+standing on a snowy street; click one to jump straight to it.
+
+```
+agent-town              # run it (any truecolor terminal with mouse support; made for Warp)
+agent-town --demo       # a street of made-up agents, to see every mood
+agent-town --list       # print what it found and exit
+```
+
+No dependencies: Linux and Python 3.10+ standard library only.
+
+## Install (on each computer)
+
+Copy `agent-town-<version>.tar.gz` over, then:
+
+```
+tar xzf agent-town-0.2.1.tar.gz
+./agent-town-0.2.1/install.sh
+```
+
+That puts the app in `~/.local/share/agent-town`, the `agent-town` command in `~/.local/bin`, and
+the status hook in `~/.claude/settings.json` (merged in; your other settings are kept, and the
+original is saved once as `settings.json.before-agent-town`). Run a newer package's `install.sh`
+to upgrade. `install.sh --no-hooks` skips the hook. To remove everything:
+`~/.local/share/agent-town/uninstall.sh`.
+
+To build the package from this folder: `./make-dist.sh` (writes `dist/agent-town-<version>.tar.gz`).
+
+## What the kids are doing
+
+| Kid                         | Status    | Meaning                                         |
+|-----------------------------|-----------|-------------------------------------------------|
+| talking, bobbing, bubble    | working   | Claude is busy; the bubble shows the current tool |
+| waving, wide eyes, red bubble | needs you | waiting on a permission prompt, a question or a plan review (needs the hook) |
+| blinking, glancing around   | idle      | finished its turn, ready for a new prompt       |
+| grey, eyes closed, `zZ`     | asleep    | the process has ended (kept for `--hours`, default 12) |
+
+Every session always gets the same kid (derived from its session id).
+
+## Clicking
+
+| Session                          | Left click / Enter                                   | Right click / `r`                 |
+|----------------------------------|------------------------------------------------------|-----------------------------------|
+| running in a Warp tab            | focuses that exact tab and pane                      | —                                 |
+| running in the Claude desktop app | opens it in the app (`claude://code/continue?...`)  | —                                 |
+| ended                            | desktop sessions reopen in the app; CLI ones resume in a new Warp tab | `claude --resume <id>` in a new Warp tab |
+
+Keys: arrows / `hjkl` select, `Enter` open, `r` resume, `e` show/hide asleep, `?` help, `q` quit.
+Mouse wheel scrolls when there are more agents than fit.
+
+## How it finds things
+
+- **Sessions:** `~/.claude/sessions/<pid>.json` (live registry: name, status, folder) plus
+  transcripts in `~/.claude/projects/*/*.jsonl` (title, last prompt, current tool). Liveness is
+  checked against `/proc`. Everything is read-only.
+- **Which Warp tab:** every Warp pane exports `WARP_FOCUS_URL=warp://session/<pane id>`, and
+  `claude` inherits it. Agent Town reads it from `/proc/<pid>/environ` and opens the link, which
+  makes Warp raise the window and focus that pane. If it's missing, it looks the pane up by folder
+  in Warp's state DB (`~/.local/state/warp-terminal/warp.sqlite`). As a last resort it presses the
+  tab's `Ctrl+<n>` shortcut (`--focus keys`).
+- **Resuming in Warp:** writes a Warp Tab Config to
+  `~/.local/share/warp-terminal/tab_configs/agent_town_resume.toml` and opens
+  `warp://tab_config/agent_town_resume`. It shows up in Warp's `+` menu as
+  "Agent Town: resume session" and is overwritten on each resume. Use `--resume-in gnome-terminal`
+  to resume elsewhere.
+
+- **Needs you:** a Claude Code hook (`agenttown/hook.py`, added by `install.sh` or
+  `agent-town --install-hooks`) runs on permission prompts, questions, tool results, prompt
+  submit and stop, and writes one small file per session to `~/.local/state/agent-town/status/`.
+  It prints nothing and always exits 0, so it can't block Claude; the per-tool one runs in the
+  background. Claude Code has no "approved" event, so when you approve a command the monitor
+  notices the command starting (a new `shell-snapshots` shell under the session's process) and
+  shows the kid working again; other approved tools flip back when they finish.
+  Sessions started before the hook was added don't report until they're restarted.
+  Remove it with `agent-town --uninstall-hooks`.
+
+## Options
+
+```
+--hours N            keep ended sessions visible for N hours (default 12)
+--hide-ended         start with asleep agents hidden
+--fps N              animation speed (default 6; lower it if the terminal feels busy)
+--focus auto|url|keys
+--resume-in warp|gnome-terminal
+--dry-run            say what a click would do instead of doing it
+--install-hooks      add the status hook to ~/.claude/settings.json
+--uninstall-hooks    remove it
+```
