@@ -128,27 +128,33 @@ def _grey(c: Color) -> Color:
     return (int(v * 0.55 + 10), int(v * 0.57 + 12), int(v * 0.62 + 22))
 
 
-def render(path: Path, w: int, h: int) -> Portrait:
-    """Shrink one picture to a w x h paper cut-out. Raises on unreadable files."""
-    from PIL import Image, ImageEnhance, ImageOps
+def _load(path: Path, iw: int, ih: int):
+    """The picture fitted into iw x ih pixels: (RGBA image, whether it's a cut-out)."""
+    from PIL import Image, ImageOps
 
-    iw, ih = w - 2 * MARGIN, h - 2 * MARGIN
     lanczos = Image.Resampling.LANCZOS
     with Image.open(path) as im:
         im.draft("RGB", (iw * 4, ih * 4))  # JPEG: decode at a fraction of full size (much faster)
         im = ImageOps.exif_transpose(im).convert("RGBA")
     alpha = im.getchannel("A")
-    cutout = alpha.getextrema()[0] < 128
-    if cutout:  # transparent background: keep the whole figure, standing on the ground
+    if alpha.getextrema()[0] < 128:  # transparent background: keep the whole figure, standing on the ground
         box = alpha.point(lambda a: 255 if a >= 128 else 0).getbbox()
         if box:
             im = im.crop(box)
         im = ImageOps.contain(im, (iw, ih), lanczos)
         canvas = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
         canvas.alpha_composite(im, ((iw - im.width) // 2, ih - im.height))
-        im = canvas
-    else:  # a photo: fill the frame, keeping the upper middle where faces usually are
-        im = ImageOps.fit(im.convert("RGB"), (iw, ih), lanczos, centering=(0.5, 0.38)).convert("RGBA")
+        return canvas, True
+    # a photo: fill the frame, keeping the upper middle where faces usually are
+    return ImageOps.fit(im.convert("RGB"), (iw, ih), lanczos, centering=(0.5, 0.38)).convert("RGBA"), False
+
+
+def render(path: Path, w: int, h: int) -> Portrait:
+    """Shrink one picture to a w x h paper cut-out. Raises on unreadable files."""
+    from PIL import ImageEnhance
+
+    iw, ih = w - 2 * MARGIN, h - 2 * MARGIN
+    im, cutout = _load(path, iw, ih)
     rgb = ImageEnhance.Sharpness(im.convert("RGB")).enhance(1.6)  # tiny pictures read better crisp
     rgb = ImageEnhance.Color(rgb).enhance(1.12)
     a = list(im.getchannel("A").getdata())
@@ -179,6 +185,105 @@ def render(path: Path, w: int, h: int) -> Portrait:
     color = tuple(tuple(row) for row in grid)
     grey = tuple(tuple(_grey(c) if c else None for c in row) for row in grid)
     return Portrait(w, h, color, grey, tuple(sorted(paper)), tuple(sorted(ink)))
+
+
+# --------------------------------------------------------------------------- real pictures, for terminals that draw images
+
+
+@dataclass(eq=False)
+class Photo:
+    """A picture at the screen's own resolution, for terminals that can show images.
+
+    It covers the same w x h portrait pixels (columns x half-rows) as a Portrait, but each of
+    them is sx x sy screen pixels. dress() turns it into the PNG for one mood.
+    """
+    w: int
+    h: int
+    sx: float
+    sy: float
+    figure: object  # RGBA PIL image: the picture, transparent around it
+    paper: object   # L masks: the paper edge, and the dark outline around that
+    ink: object
+    pngs: dict      # dress() results, by mood
+
+
+def _grow(mask, r: float):
+    """A black-and-white mask grown by about r pixels, with soft edges."""
+    from PIL import ImageFilter
+
+    grown = mask.filter(ImageFilter.GaussianBlur(r / 1.75)).point(lambda a: 255 if a > 10 else 0)
+    return grown.filter(ImageFilter.GaussianBlur(0.6))
+
+
+def render_photo(path: Path, w: int, h: int, cell: tuple[int, int]) -> Photo:
+    """The picture as a w x h cut-out for a terminal whose text cells are cell (width, height)
+    screen pixels. Raises on unreadable files."""
+    from PIL import Image, ImageDraw
+
+    sx, sy = cell[0], cell[1] / 2
+    pw, ph = round(w * sx), round(h * sy)
+    mx, my = round(MARGIN * sx), round(MARGIN * sy)
+    im, cutout = _load(path, pw - 2 * mx, ph - 2 * my)
+    figure = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    figure.alpha_composite(im, (mx, my))
+    if not cutout:  # round the photo's corners a little
+        corners = Image.new("L", (pw, ph), 0)
+        ImageDraw.Draw(corners).rounded_rectangle((mx, my, pw - mx - 1, ph - my - 1), radius=round(1.5 * sx), fill=255)
+        figure.putalpha(corners)
+    solid = figure.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+    edge = 0.9 * min(sx, sy)
+    paper = _grow(solid, edge)
+    ink = _grow(solid, edge + max(1.5, 0.3 * min(sx, sy)))
+    return Photo(w, h, sx, sy, figure, paper, ink, {})
+
+
+def _heart(width: int, height: int):
+    """A smooth heart mask, drawn big and shrunk so its edges are soft."""
+    from PIL import Image, ImageDraw
+
+    k = 4
+    W, H = max(1, width) * k, max(1, height) * k
+    m = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(m)
+    r = W / 4
+    d.ellipse((0, 0, 2 * r, 2 * r), fill=255)
+    d.ellipse((W - 2 * r, 0, W, 2 * r), fill=255)
+    d.polygon([(W * 0.02, r * 1.35), (W * 0.98, r * 1.35), (W / 2, H)], fill=255)
+    return m.resize((max(1, width), max(1, height)), Image.Resampling.LANCZOS)
+
+
+def dress(p: Photo, edge: Color, ink: Color, heart: Color | None = None, grey: bool = False) -> bytes:
+    """The PNG for one mood: paper edge colour, a heart in the corner or not, greyed out or not."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    key = (edge, ink, heart, grey)
+    if key in p.pngs:
+        return p.pngs[key]
+
+    def layer(c: Color, mask):
+        im = Image.new("RGBA", mask.size, (*c, 255))
+        im.putalpha(mask)
+        return im
+
+    out = layer(ink, p.ink)
+    out.alpha_composite(layer(edge, p.paper))
+    figure = p.figure
+    if grey:
+        figure = ImageOps.colorize(ImageOps.grayscale(figure.convert("RGB")), (10, 12, 22), (150, 157, 180)).convert("RGBA")
+        figure.putalpha(p.figure.getchannel("A"))
+    out.alpha_composite(figure)
+    if heart:  # where the blocky heart sits: 5 x 5 portrait pixels near the top right, in a paper rim
+        x0, y0 = round((p.w - 8) * p.sx), round(p.sy)
+        hw, hh = round(5 * p.sx), round(5 * p.sy)
+        rx, ry = round(0.8 * p.sx), round(0.8 * p.sy)
+        out.alpha_composite(layer((250, 250, 250), _heart(hw + 2 * rx, hh + 2 * ry)), (x0 - rx, y0 - ry))
+        out.alpha_composite(layer(heart, _heart(hw, hh)), (x0, y0))
+    buf = io.BytesIO()
+    out.save(buf, "PNG", compress_level=1)
+    p.pngs[key] = buf.getvalue()
+    return p.pngs[key]
 
 
 # --------------------------------------------------------------------------- who gets which picture
@@ -217,8 +322,9 @@ class Gallery:
         self.pictures: list[Path] = []
         self.scanned_at = float("-inf")  # time.monotonic() may start near 0 (macOS's Python 3.9)
         self.sticky: dict[str, Path] = {}  # session id -> picture, for this run
+        self.salt = os.urandom(8).hex()  # a new deal of pictures every run (and on shuffle)
         self.picks: dict[str, str] = self._load_picks()  # session id -> file name, chosen with `i`
-        self.cache: dict[tuple, Portrait | None] = {}
+        self.cache: dict[tuple, Portrait | Photo | None] = {}
         self.errors: dict[str, str] = {}
         self.bad: dict[str, int] = {}  # file name -> mtime of the version that couldn't be read
 
@@ -272,13 +378,24 @@ class Gallery:
         pool = [p for p in pics if p not in pinned] or pics
         used = set(out.values())
         for s in rest:  # spread the others out: a free picture if there is one
-            start = int(hashlib.sha1(s.session_id.encode()).hexdigest(), 16) % len(pool)
+            start = int(hashlib.sha1((self.salt + s.session_id).encode()).hexdigest(), 16) % len(pool)
             order = pool[start:] + pool[:start]
             pic = next((p for p in order if p not in used), order[0])
             self.sticky[s.session_id] = pic
             out[s.session_id] = pic
             used.add(pic)
         return out
+
+    def shuffle(self, session_ids) -> None:
+        """Deal everyone a new picture, forgetting the ones chosen with `i` (pinned ones stay)."""
+        self.salt = os.urandom(8).hex()
+        self.sticky.clear()
+        for sid in session_ids:
+            self.picks.pop(sid, None)
+        try:
+            _write_json(PICKS_FILE, self.picks)
+        except OSError:
+            pass
 
     def cycle(self, session_id: str, current: Path | None, step: int = 1) -> Path | None:
         pics = [p for p in self.refresh(force=True) if self._readable(p)]
@@ -297,40 +414,41 @@ class Gallery:
             pass
         return pic
 
-    def portrait(self, pic: Path, size: str) -> Portrait | None:
-        """The cut-out for this picture; a blank card while it loads; None if it can't be read."""
+    def portrait(self, pic: Path, size: str, cell: tuple[int, int] | None = None) -> Portrait | Photo | None:
+        """The cut-out for this picture: a Photo at screen resolution when the terminal's cell
+        size is given, else a blocky Portrait; a blank card while it loads; None if unreadable."""
         w, h = SIZES[size]
         try:
             mtime = pic.stat().st_mtime_ns
         except OSError:
             return None
-        key = (str(pic), mtime, w, h)
+        key = (str(pic), mtime, w, h, cell)
         with self._lock:
             if key in self.cache:
                 return self.cache[key]
             if not self.sync:
                 if key not in self._pending:
                     self._pending.add(key)
-                    self._jobs.put((key, pic, mtime, w, h))
+                    self._jobs.put((key, pic, mtime, w, h, cell))
                     if self._worker is None:
                         self._worker = threading.Thread(target=self._work, daemon=True)
                         self._worker.start()
                 return placeholder(w, h)
-        self._render(key, pic, mtime, w, h)
+        self._render(key, pic, mtime, w, h, cell)
         return self.cache.get(key)
 
     def _work(self) -> None:
         while True:
-            key, pic, mtime, w, h = self._jobs.get()
-            self._render(key, pic, mtime, w, h)
+            job = self._jobs.get()
+            self._render(*job)
             with self._lock:
-                self._pending.discard(key)
+                self._pending.discard(job[0])
             if self.on_ready:
                 self.on_ready()
 
-    def _render(self, key, pic: Path, mtime: int, w: int, h: int) -> None:
+    def _render(self, key, pic: Path, mtime: int, w: int, h: int, cell) -> None:
         try:
-            result = render(pic, w, h)
+            result = render_photo(pic, w, h, cell) if cell else render(pic, w, h)
             self.errors.pop(pic.name, None)
             self.bad.pop(pic.name, None)
         except Exception as e:  # unreadable or not really an image: it's left out
@@ -339,7 +457,7 @@ class Gallery:
             self.errors[pic.name] = "not an image" if type(e).__name__ == "UnidentifiedImageError" else (
                 str(e).replace(str(pic), pic.name) or type(e).__name__)
         with self._lock:
-            if len(self.cache) > 160:
+            if len(self.cache) > 160 or (cell and len(self.cache) > 48):  # photos are big
                 self.cache.clear()
             self.cache[key] = result
 
