@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__
+from . import __version__, sexymod
 from .opener import Opener
 from .sessions import SessionStore, demo_sessions
 from .tui import App
@@ -16,6 +16,7 @@ def _png(app: App, path: str, cols: int, rows: int, ticks: int) -> None:
 
     for _ in range(ticks):
         app.tick += 1
+    app.gallery.sync = True  # render pictures inline so they're in the snapshot
     f = app.compose(cols, rows)
     cw, ch = 9, 18
     img = Image.new("RGB", (cols * cw, rows * ch))
@@ -41,7 +42,13 @@ def _png(app: App, path: str, cols: int, rows: int, ticks: int) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="agent-town", description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["sexymod"]:
+        return sexymod.cli(argv[1:])
+    p = argparse.ArgumentParser(
+        prog="agent-town", description=__doc__,
+        epilog="Pictures instead of kids: agent-town sexymod --help",
+    )
     p.add_argument("--hours", type=float, default=12, help="show ended sessions active in the last N hours (default 12)")
     p.add_argument("--hide-ended", action="store_true", help="start with sleeping (ended) agents hidden")
     p.add_argument("--fps", type=float, default=6, help="animation frames per second (default 6)")
@@ -50,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--focus", choices=("auto", "url", "keys"), default="auto",
                    help="how to jump to a Warp tab: focus link, Ctrl+N keystroke, or auto (link, then keys)")
     p.add_argument("--demo", action="store_true", help="show a street of made-up agents")
+    mod = p.add_mutually_exclusive_group()
+    mod.add_argument("--sexymod", action="store_true", help="show each agent as one of your pictures (this run)")
+    mod.add_argument("--kids", action="store_true", help="show the paper kids, even if sexymod is on by default")
     p.add_argument("--dry-run", action="store_true", help="don't open anything, just say what would happen")
     p.add_argument("--list", action="store_true", help="print the sessions found and exit")
     p.add_argument("--install-hooks", action="store_true",
@@ -84,7 +94,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{'':15}focus:    {s.focus_url}")
         return 0
 
-    app = App(store, opener, fps=args.fps, show_ended=not args.hide_ended, demo=args.demo)
+    pictures = args.sexymod or (sexymod.enabled_by_default() and not args.kids)
+    app = App(store, opener, fps=args.fps, show_ended=not args.hide_ended, demo=args.demo,
+              pictures=pictures, portrait=sexymod.default_size())
     if args.png:
         if not args.demo:
             app.sessions = store.scan()
