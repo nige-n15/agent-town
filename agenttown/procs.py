@@ -106,7 +106,9 @@ def _linux_commands_since(pid: int, since: float) -> list[str]:
 # --------------------------------------------------------------------------- macOS: ps
 
 _PS_ENV = {**os.environ, "LC_ALL": "C"}  # fixed date format and plain ASCII
-_TABLE: tuple[float, dict[int, tuple[int, float, str, str]]] = (0.0, {})
+# (when it was taken, listing). time.monotonic() can be near 0 when a program starts (it is on
+# macOS's own Python 3.9), so "never" must be -inf, not 0.
+_TABLE: tuple[float, dict[int, tuple[int, float, str, str]]] = (float("-inf"), {})
 _ENVS: dict[tuple[int, float], dict[str, str]] = {}
 _ENV_TOKEN = re.compile(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
 
@@ -161,11 +163,11 @@ def _mac_alive(pid: int, proc_start, started_at: float) -> bool:
     row = _table().get(pid)
     if row is None or row[2].startswith("Z"):
         return False
-    # The registry file is named after the pid, so a new Claude Code that gets the same pid
-    # replaces it, and anything else that gets the pid isn't Claude Code. (Comparing start
-    # times was not reliable enough here: ps gives whole seconds, and on GitHub's Mac test
-    # machines it disagreed with the clock by more than that.)
-    return is_claude(row[3])
+    # Is the pid still the session's process, not a newer one that reuses the number? A session
+    # starts after its process does (ps gives whole seconds, hence the slack). And the registry
+    # file is named after the pid, so a new Claude Code that reuses it replaces the file: a
+    # process still running `claude` counts too, whatever its start time says.
+    return not started_at or 0 < row[1] <= started_at + 2 or is_claude(row[3])
 
 
 def _mac_parent(pid: int) -> int:
@@ -189,6 +191,13 @@ def _mac_environ(pid: int) -> dict[str, str]:
     return _ENVS[key]
 
 
+def forget() -> None:
+    """Drop the cached macOS process listing and environments (for tests)."""
+    global _TABLE
+    _TABLE = (float("-inf"), {})
+    _ENVS.clear()
+
+
 def _mac_commands_since(pid: int, since: float) -> list[str]:
     return [
         cmd
@@ -204,7 +213,7 @@ def alive(pid: int, proc_start=None, started_at: float = 0.0) -> bool:
     """Is `pid` still the process that registered a session started at `started_at`?
 
     On Linux `proc_start` (the registry's procStart: /proc start time in clock ticks) settles it;
-    on macOS the process must still be running `claude`.
+    on macOS the process must have started no later than the session, or still run `claude`.
     """
     return _mac_alive(pid, proc_start, started_at) if IS_MAC else _linux_alive(pid, proc_start, started_at)
 

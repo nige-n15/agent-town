@@ -72,8 +72,7 @@ class _Backend:
     alive = parent = environ = commands_since = None
 
     def setUp(self):
-        procs._TABLE = (0.0, {})  # don't reuse the macOS ps listing between checks
-        procs._ENVS.clear()
+        procs.forget()  # don't reuse the macOS ps listing between checks
         self.kids: list[subprocess.Popen] = []
         self.tmp = Path(tempfile.mkdtemp(prefix="agent-town-test-"))
 
@@ -93,7 +92,7 @@ class _Backend:
     def test_ended_process_is_not_alive(self):
         k = subprocess.Popen([sys.executable, "-c", "pass"])
         k.wait()
-        procs._TABLE = (0.0, {})
+        procs.forget()
         self.assertFalse(type(self).alive(k.pid, None, time.time()))
 
     def test_parent(self):
@@ -104,10 +103,10 @@ class _Backend:
         k = subprocess.Popen(["sh", "-c", "sleep 4; true", MARKER])
         self.kids.append(k)
         time.sleep(0.3)
-        procs._TABLE = (0.0, {})
+        procs.forget()
         cmds = type(self).commands_since(os.getpid(), since)
         self.assertTrue(any(MARKER in c for c in cmds), cmds)
-        procs._TABLE = (0.0, {})
+        procs.forget()
         later = type(self).commands_since(os.getpid(), time.time() + 5)
         self.assertFalse(any(MARKER in c for c in later), later)
 
@@ -117,7 +116,7 @@ class _Backend:
         k = _sleeper(WARP_FOCUS_URL=FOCUS, TERM_PROGRAM="WarpTerminal")
         self.kids.append(k)
         time.sleep(0.3)
-        procs._TABLE = (0.0, {})
+        procs.forget()
         env = type(self).environ(k.pid)
         self.assertEqual(env.get("WARP_FOCUS_URL"), FOCUS)
         self.assertEqual(env.get("TERM_PROGRAM"), "WarpTerminal")
@@ -144,10 +143,18 @@ class MacProcs(_Backend, unittest.TestCase):
     commands_since = staticmethod(procs._mac_commands_since)
 
     def test_a_pid_taken_by_another_program_is_not_alive(self):
+        # A session from a minute ago can't be this process: it started later and isn't claude.
         k = _sleeper()
         self.kids.append(k)
         time.sleep(0.3)
-        self.assertFalse(procs._mac_alive(k.pid, None, time.time()), _ps_row(k.pid))
+        self.assertFalse(procs._mac_alive(k.pid, None, time.time() - 60), _ps_row(k.pid))
+        self.assertTrue(procs._mac_alive(k.pid, None, time.time()), _ps_row(k.pid))
+
+    def test_claude_counts_whatever_its_start_time(self):
+        k = _claude_like(self.tmp)
+        self.kids.append(k)
+        time.sleep(0.3)
+        self.assertTrue(procs._mac_alive(k.pid, None, time.time() - 60), _ps_row(k.pid))
 
     def test_start_time_is_parsed(self):
         t0 = time.time()
@@ -159,6 +166,30 @@ class MacProcs(_Backend, unittest.TestCase):
         # Not a failure, but worth seeing in the log: how far ps's start times are from the clock.
         sys.stderr.write(f"[ps start time minus clock: {row[1] - int(t0):+.0f}s] ")
         self.assertLess(abs(row[1] - t0), 3600)
+
+
+class FreshProgram(unittest.TestCase):
+    """macOS's own Python 3.9 starts time.monotonic() near 0 in every program, so a cache that
+    starts out "taken at 0" looks fresh for the first seconds. Pretend to be such a program."""
+
+    def test_first_process_listing_is_real(self):
+        from unittest import mock
+
+        with mock.patch.object(procs.time, "monotonic", return_value=0.05):
+            procs.forget()
+            self.assertIn(os.getpid(), procs._table())
+        procs.forget()
+
+    def test_first_picture_scan_is_real(self):
+        from unittest import mock
+
+        from agenttown import sexymod
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "someone.png").write_bytes(b"not read here")
+            with mock.patch.object(sexymod.time, "monotonic", return_value=0.05):
+                pics = sexymod.Gallery(Path(d)).refresh()
+            self.assertEqual([p.name for p in pics], ["someone.png"])
 
 
 class ClaudeCommands(unittest.TestCase):

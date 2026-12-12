@@ -215,7 +215,7 @@ class Gallery:
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
         self.pictures: list[Path] = []
-        self.scanned_at = 0.0
+        self.scanned_at = float("-inf")  # time.monotonic() may start near 0 (macOS's Python 3.9)
         self.sticky: dict[str, Path] = {}  # session id -> picture, for this run
         self.picks: dict[str, str] = self._load_picks()  # session id -> file name, chosen with `i`
         self.cache: dict[tuple, Portrait | None] = {}
